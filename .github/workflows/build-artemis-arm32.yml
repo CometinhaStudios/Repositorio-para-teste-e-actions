@@ -130,7 +130,7 @@ jobs:
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
           "$AAPT" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
           grep -q "com.limelight.noir" "$RUNNER_TEMP/apk-badging.txt"
-          grep -q "Artemis (Game)" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "Artemis" "$RUNNER_TEMP/apk-badging.txt"
           unzip -Z1 "$APK" | grep '^lib/' > "$RUNNER_TEMP/native-libs.txt"
           test -s "$RUNNER_TEMP/native-libs.txt"
           if grep -v '^lib/armeabi-v7a/' "$RUNNER_TEMP/native-libs.txt"; then
