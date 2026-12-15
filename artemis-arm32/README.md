@@ -10,7 +10,7 @@ Este pipeline compila **o mesmo código-fonte do Artemis Android** em ARM de 32 
 - Variante: `nonRoot_gameRelease`
 - ABI: `armeabi-v7a`
 - Versão: `20.2.6` (versionCode 57)
-- Nome no launcher: `Artemis (Game)`
+- Nome no launcher: `Artemis`
 - Application ID: `com.limelight.noir`
 
 **Importante:** o build type `debug` dessa fonte usa a marca Diana. Este pipeline compila `release`, que usa Artemis. Para permitir instalação do build local, a variante release é temporariamente assinada com a chave debug gerada no runner; ela não usa a chave privada de assinatura do mantenedor original.
