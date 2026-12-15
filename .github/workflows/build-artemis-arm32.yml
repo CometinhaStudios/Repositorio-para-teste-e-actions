@@ -63,6 +63,23 @@ jobs:
           echo "Submodule status:" | tee -a "$GITHUB_STEP_SUMMARY"
           git -C "$RUNNER_TEMP/artemis-src" submodule status | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Prefer Google-hosted Maven Central mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("$RUNNER_TEMP/artemis-src/build.gradle")
+          source = p.read_text()
+          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\\n'
+          count = source.count("mavenCentral()")
+          if count != 2:
+              raise SystemExit(f"Expected 2 mavenCentral() declarations, found {count}")
+          p.write_text(source.replace("mavenCentral()", mirror + "            mavenCentral()"))
+          print("Configured Google-hosted Maven Central mirror before Maven Central.")
+          PY
+          grep -n -A2 -B1 'maven-central.storage-download.googleapis.com' "$RUNNER_TEMP/artemis-src/build.gradle" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Confirm ARMv7 native static dependencies exist
         shell: bash
         run: |
@@ -89,10 +106,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/artemis-src"
-          mapfile -t APK_FILES < <(find app/build/outputs -type f -name '*.apk' -print)
+          mapfile -t APK_FILES < <(find "$RUNNER_TEMP/artemis-src/app" -type f -name '*.apk' -print)
           if [ "${#APK_FILES[@]}" -ne 1 ]; then
             echo "Expected exactly one APK from the ARM32 Gradle build; found ${#APK_FILES[@]}."
-            find app/build/outputs -type f -print || true
+            find "$RUNNER_TEMP/artemis-src/app" -type f -print || true
             exit 1
           fi
 
