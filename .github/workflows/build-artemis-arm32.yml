@@ -68,10 +68,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import os
           from pathlib import Path
-          p = Path("$RUNNER_TEMP/artemis-src/build.gradle")
+          p = Path(os.environ["RUNNER_TEMP"]) / "artemis-src" / "build.gradle"
           source = p.read_text()
-          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\\n'
+          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n'
           count = source.count("mavenCentral()")
           if count != 2:
               raise SystemExit(f"Expected 2 mavenCentral() declarations, found {count}")
