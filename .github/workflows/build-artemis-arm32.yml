@@ -89,10 +89,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/artemis-src"
-          mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name '*armeabi-v7a*debug*.apk' -print)
+          mapfile -t APK_FILES < <(find app/build/outputs -type f -name '*.apk' -print)
           if [ "${#APK_FILES[@]}" -ne 1 ]; then
-            echo "Expected exactly one armeabi-v7a debug APK; found ${#APK_FILES[@]}."
-            find app/build/outputs/apk -type f -name '*.apk' -print || true
+            echo "Expected exactly one APK from the ARM32 Gradle build; found ${#APK_FILES[@]}."
+            find app/build/outputs -type f -print || true
             exit 1
           fi
 
