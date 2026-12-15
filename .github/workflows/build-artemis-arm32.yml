@@ -91,15 +91,26 @@ jobs:
           test -s "$JNI/openssl/armeabi-v7a/libcrypto.a"
           echo "ARMv7 Opus and OpenSSL static archives found." | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Build the original non-root game variant for ARM32
+      - name: Build the original Artemis release variant for ARM32
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/artemis-src"
           printf 'sdk.dir=%s\nndk.dir=%s\n' "$ANDROID_HOME" "$ANDROID_HOME/ndk/27.0.12077973" > local.properties
           chmod +x gradlew
+          # Sign this locally built release with the runner's temporary debug key so Android TV can install it.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle")
+          source = p.read_text()
+          needle = '        release {\n'
+          if source.count(needle) != 1:
+              raise SystemExit("Could not identify exactly one release build type")
+          source = source.replace(needle, needle + '            signingConfig signingConfigs.debug\n', 1)
+          p.write_text(source)
+          PY
           ./gradlew --no-daemon --stacktrace \
-            :app:assembleNonRoot_gameDebug \
+            :app:assembleNonRoot_gameRelease \
             -Pandroid.injected.build.abi=armeabi-v7a
 
       - name: Validate the generated APK architecture
@@ -116,6 +127,10 @@ jobs:
 
           APK="${APK_FILES[0]}"
           unzip -t "$APK"
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$AAPT" dump badging "$APK" | tee "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "com.limelight.noir" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "Artemis (Game)" "$RUNNER_TEMP/apk-badging.txt"
           unzip -Z1 "$APK" | grep '^lib/' > "$RUNNER_TEMP/native-libs.txt"
           test -s "$RUNNER_TEMP/native-libs.txt"
           if grep -v '^lib/armeabi-v7a/' "$RUNNER_TEMP/native-libs.txt"; then
@@ -139,9 +154,9 @@ jobs:
           done < <(find "$RUNNER_TEMP/apk-check" -type f -name '*.so' -print0)
 
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp "$APK" "$GITHUB_WORKSPACE/out/Artemis-20.2.6-nonRoot-game-ARM32-debug.apk"
-          sha256sum "$GITHUB_WORKSPACE/out/Artemis-20.2.6-nonRoot-game-ARM32-debug.apk" | tee "$GITHUB_WORKSPACE/out/SHA256SUMS.txt"
-          echo "Validated APK: `Artemis-20.2.6-nonRoot-game-ARM32-debug.apk`" | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$APK" "$GITHUB_WORKSPACE/out/Artemis-20.2.6-nonRoot-game-ARM32.apk"
+          sha256sum "$GITHUB_WORKSPACE/out/Artemis-20.2.6-nonRoot-game-ARM32.apk" | tee "$GITHUB_WORKSPACE/out/SHA256SUMS.txt"
+          echo "Validated APK: `Artemis-20.2.6-nonRoot-game-ARM32.apk`" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Native libraries in APK:" | tee -a "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/native-libs.txt" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -150,7 +165,7 @@ jobs:
         with:
           name: Artemis-20.2.6-nonRoot-game-ARM32
           path: |
-            out/Artemis-20.2.6-nonRoot-game-ARM32-debug.apk
+            out/Artemis-20.2.6-nonRoot-game-ARM32.apk
             out/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
