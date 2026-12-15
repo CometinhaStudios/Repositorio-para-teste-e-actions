@@ -1,0 +1,136 @@
+name: Build Artemis ARM32 (Android TV)
+
+on:
+  push:
+    branches:
+      - artemis-arm32-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: artemis-arm32-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-arm32:
+    name: Compile nonRoot_game for armeabi-v7a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, Build Tools and pinned NDK
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Fetch exact Artemis source and submodules
+        shell: bash
+        env:
+          SOURCE_REF: cac4b55ad8b118bdfa95fade6df1af7b9fa174fa
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/artemis-src"
+          git -C "$RUNNER_TEMP/artemis-src" init
+          git -C "$RUNNER_TEMP/artemis-src" remote add origin https://github.com/ClassicOldSong/moonlight-android.git
+          git -C "$RUNNER_TEMP/artemis-src" fetch --depth=1 origin "$SOURCE_REF"
+          git -C "$RUNNER_TEMP/artemis-src" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/artemis-src" submodule update --init --recursive
+          ACTUAL_REF="$(git -C "$RUNNER_TEMP/artemis-src" rev-parse HEAD)"
+          test "$ACTUAL_REF" = "$SOURCE_REF"
+          echo "Source commit: $ACTUAL_REF" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Submodule status:" | tee -a "$GITHUB_STEP_SUMMARY"
+          git -C "$RUNNER_TEMP/artemis-src" submodule status | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Confirm ARMv7 native static dependencies exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          JNI="$RUNNER_TEMP/artemis-src/app/src/main/jni/moonlight-core"
+          test -s "$JNI/libopus/armeabi-v7a/libopus.a"
+          test -s "$JNI/openssl/armeabi-v7a/libssl.a"
+          test -s "$JNI/openssl/armeabi-v7a/libcrypto.a"
+          echo "ARMv7 Opus and OpenSSL static archives found." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the original non-root game variant for ARM32
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/artemis-src"
+          printf 'sdk.dir=%s\nndk.dir=%s\n' "$ANDROID_HOME" "$ANDROID_HOME/ndk/27.0.12077973" > local.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace \
+            :app:assembleNonRoot_gameDebug \
+            -Pandroid.injected.build.abi=armeabi-v7a
+
+      - name: Validate the generated APK architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/artemis-src"
+          mapfile -t APK_FILES < <(find app/build/outputs/apk -type f -name '*armeabi-v7a*debug*.apk' -print)
+          if [ "${#APK_FILES[@]}" -ne 1 ]; then
+            echo "Expected exactly one armeabi-v7a debug APK; found ${#APK_FILES[@]}."
+            find app/build/outputs/apk -type f -name '*.apk' -print || true
+            exit 1
+          fi
+
+          APK="${APK_FILES[0]}"
+          unzip -t "$APK"
+          unzip -Z1 "$APK" | grep '^lib/' > "$RUNNER_TEMP/native-libs.txt"
+          test -s "$RUNNER_TEMP/native-libs.txt"
+          if grep -v '^lib/armeabi-v7a/' "$RUNNER_TEMP/native-libs.txt"; then
+            echo "APK contains native libraries outside armeabi-v7a."
+            exit 1
+          fi
+          grep -qx 'lib/armeabi-v7a/libmoonlight-core.so' "$RUNNER_TEMP/native-libs.txt"
+
+          mkdir -p "$RUNNER_TEMP/apk-check"
+          unzip -q "$APK" 'lib/armeabi-v7a/*.so' -d "$RUNNER_TEMP/apk-check"
+          while IFS= read -r -d '' LIB; do
+            MACHINE="$(readelf -h "$LIB" | awk -F: '/Machine:/ {gsub(/^[[:space:]]+/, "", $2); print $2}')"
+            case "$MACHINE" in
+              ARM*) ;;
+              *)
+                echo "Unexpected ELF machine '$MACHINE' in $LIB"
+                exit 1
+                ;;
+            esac
+            echo "ARM32 OK: ${LIB##*/} — $MACHINE"
+          done < <(find "$RUNNER_TEMP/apk-check" -type f -name '*.so' -print0)
+
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$APK" "$GITHUB_WORKSPACE/out/Artemis-20.2.6-nonRoot-game-ARM32-debug.apk"
+          sha256sum "$GITHUB_WORKSPACE/out/Artemis-20.2.6-nonRoot-game-ARM32-debug.apk" | tee "$GITHUB_WORKSPACE/out/SHA256SUMS.txt"
+          echo "Validated APK: `Artemis-20.2.6-nonRoot-game-ARM32-debug.apk`" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Native libraries in APK:" | tee -a "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/native-libs.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload installable ARM32 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Artemis-20.2.6-nonRoot-game-ARM32
+          path: |
+            out/Artemis-20.2.6-nonRoot-game-ARM32-debug.apk
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
