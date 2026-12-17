@@ -62,6 +62,64 @@ jobs:
             echo "Three-way merge is clean; no source files were changed in this analysis run."
           fi
 
+
+      - name: Test only the two microphone protocol commits on Apollo's pinned Moonlight base
+        shell: bash
+        run: |
+          set -uo pipefail
+          git clone https://github.com/ClassicOldSong/moonlight-common-c.git moonlight-mic-test
+          git -C moonlight-mic-test checkout c999436858471dfefa7617af3b7dc03ec1644ce4
+          git -C moonlight-mic-test fetch origin 6a276a66cc5c57e6fc996738c8f29257e9d15626
+          git -C moonlight-mic-test fetch origin 784fa1d0f501155ab01fea7cefe8a0e9c9628b77
+          {
+            echo "## Minimal Moonlight microphone protocol patch"
+            echo
+            echo "- Baseline: c999436858471dfefa7617af3b7dc03ec1644ce4"
+            echo "- Microphone protocol commit 1: 6a276a66cc5c57e6fc996738c8f29257e9d15626"
+            echo "- Microphone encryption commit 2: 784fa1d0f501155ab01fea7cefe8a0e9c9628b77"
+          } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          git -C moonlight-mic-test cherry-pick 6a276a66cc5c57e6fc996738c8f29257e9d15626
+          FIRST=$?
+          if [ "$FIRST" -eq 0 ]; then
+            git -C moonlight-mic-test cherry-pick 784fa1d0f501155ab01fea7cefe8a0e9c9628b77
+            SECOND=$?
+          else
+            SECOND=99
+          fi
+          set -e
+          {
+            echo
+            echo "Cherry-pick results: first=$FIRST second=$SECOND"
+            echo
+            echo "### Resulting source changes"
+            git -C moonlight-mic-test diff --stat c999436858471dfefa7617af3b7dc03ec1644ce4
+            echo
+            echo "### Unresolved paths (if any)"
+            git -C moonlight-mic-test diff --name-only --diff-filter=U || true
+            echo
+            echo "### Working tree status"
+            git -C moonlight-mic-test status --short
+          } | tee moonlight-mic-report.txt >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FIRST" -ne 0 ] || [ "$SECOND" -ne 0 ]; then
+            git -C moonlight-mic-test cherry-pick --abort || true
+            echo "Minimal protocol cherry-pick needs conflict resolution."
+          else
+            echo "Minimal protocol cherry-pick is clean on Apollo's pinned dependency."
+            git -C moonlight-mic-test diff c999436858471dfefa7617af3b7dc03ec1644ce4 > moonlight-mic.patch
+          fi
+
+      - name: Save Moonlight protocol patch report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-microphone-protocol-check
+          path: |
+            moonlight-mic-report.txt
+            moonlight-mic.patch
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Save merge report
         if: always()
         uses: actions/upload-artifact@v4
