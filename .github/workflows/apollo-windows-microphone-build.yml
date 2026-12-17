@@ -1,0 +1,182 @@
+name: Apollo Windows Microphone Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - apollo-windows-microphone
+    paths:
+      - .github/workflows/apollo-windows-microphone-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout build workflow
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            base-devel
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-nodejs
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-python
+
+      - name: Merge microphone implementation and build Apollo
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          TEMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
+          WORK="$TEMP_DIR/apollo-mic"
+          mkdir -p "$WORK"
+          exec > >(tee "$TEMP_DIR/apollo-build.log") 2>&1
+
+          echo "Cloning the current Apollo source with its pinned submodules..."
+          git clone --recurse-submodules https://github.com/ClassicOldSong/Apollo.git "$WORK"
+          git -C "$WORK" config user.name "Apollo Microphone Build"
+          git -C "$WORK" config user.email "apollo-mic-build@users.noreply.github.com"
+
+          BASE_APOLLO="$(git -C "$WORK" rev-parse HEAD)"
+          BASE_MOONLIGHT="$(git -C "$WORK" rev-parse HEAD:third-party/moonlight-common-c)"
+          echo "Apollo base: $BASE_APOLLO"
+          echo "Moonlight base: $BASE_MOONLIGHT"
+
+          git -C "$WORK" remote add microphone https://github.com/logabell/apollo-microphone.git
+          git -C "$WORK" fetch --no-tags microphone master
+
+          echo "Merging only the microphone fork changes into current Apollo..."
+          set +e
+          git -C "$WORK" merge --no-ff --no-commit microphone/master
+          MERGE_STATUS=$?
+          set -e
+
+          CONFLICTS="$(git -C "$WORK" diff --name-only --diff-filter=U || true)"
+          if [ -n "$CONFLICTS" ]; then
+            echo "Merge conflicts:"
+            printf '%s\n' "$CONFLICTS"
+            if [ "$CONFLICTS" != "cmake/dependencies/Boost_Sunshine.cmake" ]; then
+              echo "Unexpected conflicts; stopping rather than overwriting unrelated Apollo changes."
+              exit 1
+            fi
+            echo "Keeping Apollo's original Boost build configuration."
+            git -C "$WORK" checkout --ours -- cmake/dependencies/Boost_Sunshine.cmake
+            git -C "$WORK" add cmake/dependencies/Boost_Sunshine.cmake
+          fi
+
+          if git -C "$WORK" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git -C "$WORK" commit -m "Merge Apollo microphone passthrough while preserving upstream"
+          elif [ "$MERGE_STATUS" -ne 0 ]; then
+            echo "Merge failed without a resolvable merge state."
+            exit 1
+          fi
+
+          echo "Restoring Apollo's exact pinned Moonlight C dependency before applying only the microphone protocol commits..."
+          git -C "$WORK/third-party/moonlight-common-c" fetch origin "$BASE_MOONLIGHT"
+          git -C "$WORK/third-party/moonlight-common-c" checkout --detach "$BASE_MOONLIGHT"
+          git -C "$WORK/third-party/moonlight-common-c" config user.name "Apollo Microphone Build"
+          git -C "$WORK/third-party/moonlight-common-c" config user.email "apollo-mic-build@users.noreply.github.com"
+          git -C "$WORK/third-party/moonlight-common-c" fetch origin 6a276a66cc5c57e6fc996738c8f29257e9d15626
+          git -C "$WORK/third-party/moonlight-common-c" fetch origin 784fa1d0f501155ab01fea7cefe8a0e9c9628b77
+
+          set +e
+          git -C "$WORK/third-party/moonlight-common-c" cherry-pick 6a276a66cc5c57e6fc996738c8f29257e9d15626
+          FIRST=$?
+          set -e
+
+          if [ "$FIRST" -ne 0 ] && [ -f "$WORK/third-party/moonlight-common-c/.git/CHERRY_PICK_HEAD" ]; then
+            echo "Resolving the single RTSP context conflict while retaining Apollo's current upstream RTSP code."
+            git -C "$WORK/third-party/moonlight-common-c" checkout --ours -- src/RtspConnection.c
+            python - <<'PY'
+          from pathlib import Path
+
+          p = Path("third-party/moonlight-common-c/src/RtspConnection.c")
+          s = p.read_text(encoding="utf-8")
+          replacements = [
+              ("int performRtspHandshake(PSERVER_INFORMATION serverInfo) {\n    int ret;\n",
+               "int performRtspHandshake(PSERVER_INFORMATION serverInfo) {\n    int ret;\n    bool hostSupportsMic = false;\n"),
+              ("    AudioEncryptionEnabled = false;\n",
+               "    AudioEncryptionEnabled = false;\n    MicPortNumber = 0;\n    memset(&MicPingPayload, 0, sizeof(MicPingPayload));\n"),
+              ("        EncryptionFeaturesEnabled = 0;\n\n        // Parse the Opus surround parameters out of the RTSP DESCRIBE response.\n",
+               "        EncryptionFeaturesEnabled = 0;\n\n        hostSupportsMic = strstr(response.payload, \"a=rtpmap:96 opus/48000/1\") != NULL ||\n                          strstr(response.payload, \"a=rtpmap:96 opus/48000/2\") != NULL;\n        if (StreamConfig.enableMic && !hostSupportsMic) {\n            Limelog(\"Host does not advertise negotiated microphone support; continuing without microphone passthrough\\n\");\n        }\n\n        // Parse the Opus surround parameters out of the RTSP DESCRIBE response.\n"),
+              ("    if (AppVersionQuad[0] >= 5) {\n        RTSP_MESSAGE response;\n        int error = -1;\n        char* connectData;\n",
+               "    if (StreamConfig.enableMic && hostSupportsMic) {\n        RTSP_MESSAGE response;\n        int error = -1;\n        char* pingPayload;\n\n        if (!setupStream(&response,\n                         AppVersionQuad[0] >= 5 ? \"streamid=mic/0/0\" : \"streamid=mic\",\n                         &error)) {\n            Limelog(\"RTSP SETUP streamid=mic request failed: %d\\n\", error);\n            ret = error;\n            goto Exit;\n        }\n\n        if (response.message.response.statusCode != 200) {\n            Limelog(\"RTSP SETUP streamid=mic request failed: %d\\n\",\n                response.message.response.statusCode);\n            ret = response.message.response.statusCode;\n            freeMessage(&response);\n            goto Exit;\n        }\n\n        LC_ASSERT(MicPortNumber == 0);\n        if (!parseServerPortFromTransport(&response, &MicPortNumber)) {\n            MicPortNumber = 47996;\n            Limelog(\"Microphone port: %u (RTSP parsing failed)\\n\", MicPortNumber);\n        }\n        else {\n            Limelog(\"Microphone port: %u\\n\", MicPortNumber);\n        }\n\n        pingPayload = getOptionContent(response.options, \"X-SS-Ping-Payload\");\n        if (pingPayload != NULL && strlen(pingPayload) == sizeof(MicPingPayload.payload)) {\n            memcpy(MicPingPayload.payload, pingPayload, sizeof(MicPingPayload.payload));\n        }\n\n        freeMessage(&response);\n    }\n\n    if (AppVersionQuad[0] >= 5) {\n        RTSP_MESSAGE response;\n        int error = -1;\n        char* connectData;\n"),
+              ("            freeMessage(&response);\n        }\n    }\n\n    \n    ret = 0;",
+               "            freeMessage(&response);\n        }\n\n        if (StreamConfig.enableMic && hostSupportsMic) {\n            RTSP_MESSAGE response;\n            int error = -1;\n\n            if (!playStream(&response, \"streamid=mic\", &error)) {\n                Limelog(\"RTSP PLAY streamid=mic request failed: %d\\n\", error);\n                ret = error;\n                goto Exit;\n            }\n\n            if (response.message.response.statusCode != 200) {\n                Limelog(\"RTSP PLAY streamid=mic failed: %d\\n\",\n                    response.message.response.statusCode);\n                ret = response.message.response.statusCode;\n                freeMessage(&response);\n                goto Exit;\n            }\n\n            freeMessage(&response);\n        }\n    }\n\n    \n    ret = 0;")
+          ]
+
+          for old, new in replacements:
+              count = s.count(old)
+              if count != 1:
+                  raise SystemExit(f"Expected one RTSP insertion point, found {count}: {old[:70]!r}")
+              s = s.replace(old, new, 1)
+          p.write_text(s, encoding="utf-8")
+          PY
+            git -C "$WORK/third-party/moonlight-common-c" add src/RtspConnection.c
+            git -C "$WORK/third-party/moonlight-common-c" -c core.editor=true cherry-pick --continue
+            FIRST=$?
+          fi
+
+          if [ "$FIRST" -ne 0 ]; then
+            echo "Could not integrate the first microphone protocol commit."
+            exit 1
+          fi
+
+          git -C "$WORK/third-party/moonlight-common-c" cherry-pick 784fa1d0f501155ab01fea7cefe8a0e9c9628b77
+          echo "Patched Moonlight source:"
+          git -C "$WORK/third-party/moonlight-common-c" diff --stat "$BASE_MOONLIGHT..HEAD"
+
+          echo "Preparing the Windows build dependencies..."
+          test -d "$WORK/third-party/build-deps/dist/Windows-AMD64"
+          mkdir -p "$WORK/build"
+          export CMAKE_PREFIX_PATH="C:/msys64/ucrt64"
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          cmake -S "$WORK" -B "$WORK/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH" \
+            -DFFMPEG_PREPARED_BINARIES="$WORK/third-party/build-deps/dist/Windows-AMD64" \
+            '-DFFMPEG_PLATFORM_LIBRARIES=mfplat;ole32;strmiids;mfuuid;vpl' \
+            -DCPACK_GENERATOR=NSIS
+
+          cmake --build "$WORK/build" --parallel 2
+
+          echo "Creating the Windows installer..."
+          (cd "$WORK/build" && cpack -G NSIS -C Release --config CPackConfig.cmake)
+
+          echo "Creating a source archive with the patched Moonlight dependency..."
+          tar -czf "$TEMP_DIR/apollo-microphone-source.tar.gz" \
+            --exclude=.git --exclude=build -C "$WORK" .
+
+          echo "Build completed."
+          echo "Apollo base: $BASE_APOLLO"
+          echo "Microphone fork: $(git -C "$WORK" rev-parse microphone/master)"
+          echo "Moonlight patched commits: 6a276a66cc5c57e6fc996738c8f29257e9d15626 and 784fa1d0f501155ab01fea7cefe8a0e9c9628b77"
+
+      - name: Upload Windows installer, source and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Apollo-Windows-Microphone
+          path: |
+            ${{ runner.temp }}\apollo-mic\build\cpack_artifacts\*
+            ${{ runner.temp }}\apollo-microphone-source.tar.gz
+            ${{ runner.temp }}\apollo-build.log
+          if-no-files-found: warn
+          retention-days: 14
