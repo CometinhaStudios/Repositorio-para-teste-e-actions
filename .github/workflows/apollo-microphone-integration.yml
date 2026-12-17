@@ -81,6 +81,38 @@ jobs:
           set +e
           git -C moonlight-mic-test cherry-pick 6a276a66cc5c57e6fc996738c8f29257e9d15626
           FIRST=$?
+          set -e
+          if [ "$FIRST" -ne 0 ] && [ -f moonlight-mic-test/.git/CHERRY_PICK_HEAD ]; then
+            echo "The protocol commit has a context conflict; applying only its microphone hunks while keeping the current upstream RTSP code."
+            git -C moonlight-mic-test checkout --ours -- src/RtspConnection.c
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("moonlight-mic-test/src/RtspConnection.c")
+          s = p.read_text(encoding="utf-8")
+          replacements = [
+              ("int performRtspHandshake(PSERVER_INFORMATION serverInfo) {\n    int ret;\n",
+               "int performRtspHandshake(PSERVER_INFORMATION serverInfo) {\n    int ret;\n    bool hostSupportsMic = false;\n"),
+              ("    AudioEncryptionEnabled = false;\n",
+               "    AudioEncryptionEnabled = false;\n    MicPortNumber = 0;\n    memset(&MicPingPayload, 0, sizeof(MicPingPayload));\n"),
+              ("        EncryptionFeaturesEnabled = 0;\n\n        // Parse the Opus surround parameters out of the RTSP DESCRIBE response.\n",
+               "        EncryptionFeaturesEnabled = 0;\n\n        hostSupportsMic = strstr(response.payload, \"a=rtpmap:96 opus/48000/1\") != NULL ||\n                          strstr(response.payload, \"a=rtpmap:96 opus/48000/2\") != NULL;\n        if (StreamConfig.enableMic && !hostSupportsMic) {\n            Limelog(\"Host does not advertise negotiated microphone support; continuing without microphone passthrough\\n\");\n        }\n\n        // Parse the Opus surround parameters out of the RTSP DESCRIBE response.\n"),
+          ("    if (AppVersionQuad[0] >= 5) {\n        RTSP_MESSAGE response;\n        int error = -1;\n        char* connectData;\n",
+           "    if (StreamConfig.enableMic && hostSupportsMic) {\n        RTSP_MESSAGE response;\n        int error = -1;\n        char* pingPayload;\n\n        if (!setupStream(&response,\n                         AppVersionQuad[0] >= 5 ? \"streamid=mic/0/0\" : \"streamid=mic\",\n                         &error)) {\n            Limelog(\"RTSP SETUP streamid=mic request failed: %d\\n\", error);\n            ret = error;\n            goto Exit;\n        }\n\n        if (response.message.response.statusCode != 200) {\n            Limelog(\"RTSP SETUP streamid=mic request failed: %d\\n\",\n                response.message.response.statusCode);\n            ret = response.message.response.statusCode;\n            freeMessage(&response);\n            goto Exit;\n        }\n\n        LC_ASSERT(MicPortNumber == 0);\n        if (!parseServerPortFromTransport(&response, &MicPortNumber)) {\n            MicPortNumber = 47996;\n            Limelog(\"Microphone port: %u (RTSP parsing failed)\\n\", MicPortNumber);\n        }\n        else {\n            Limelog(\"Microphone port: %u\\n\", MicPortNumber);\n        }\n\n        pingPayload = getOptionContent(response.options, \"X-SS-Ping-Payload\");\n        if (pingPayload != NULL && strlen(pingPayload) == sizeof(MicPingPayload.payload)) {\n            memcpy(MicPingPayload.payload, pingPayload, sizeof(MicPingPayload.payload));\n        }\n\n        freeMessage(&response);\n    }\n\n    if (AppVersionQuad[0] >= 5) {\n        RTSP_MESSAGE response;\n        int error = -1;\n        char* connectData;\n"),
+              ("            freeMessage(&response);\n        }\n    }\n\n    \n    ret = 0;",
+               "            freeMessage(&response);\n        }\n\n        if (StreamConfig.enableMic && hostSupportsMic) {\n            RTSP_MESSAGE response;\n            int error = -1;\n\n            if (!playStream(&response, \"streamid=mic\", &error)) {\n                Limelog(\"RTSP PLAY streamid=mic request failed: %d\\n\", error);\n                ret = error;\n                goto Exit;\n            }\n\n            if (response.message.response.statusCode != 200) {\n                Limelog(\"RTSP PLAY streamid=mic failed: %d\\n\",\n                    response.message.response.statusCode);\n                ret = response.message.response.statusCode;\n                freeMessage(&response);\n                goto Exit;\n            }\n\n            freeMessage(&response);\n        }\n    }\n\n    \n    ret = 0;")
+          ]
+          for old, new in replacements:
+              count = s.count(old)
+              if count != 1:
+                  raise SystemExit(f"Expected one RTSP anchor, found {count}: {old[:70]!r}")
+              s = s.replace(old, new, 1)
+          p.write_text(s, encoding="utf-8")
+          PY
+            git -C moonlight-mic-test add src/RtspConnection.c
+            GIT_EDITOR=true git -C moonlight-mic-test cherry-pick --continue
+            FIRST=$?
+          fi
+          set +e
           if [ "$FIRST" -eq 0 ]; then
             git -C moonlight-mic-test cherry-pick 784fa1d0f501155ab01fea7cefe8a0e9c9628b77
             SECOND=$?
@@ -90,7 +122,7 @@ jobs:
           set -e
           {
             echo
-            echo "Cherry-pick results: first=$FIRST second=$SECOND"
+            echo "Cherry-pick/manual patch results: first=$FIRST second=$SECOND"
             echo
             echo "### Resulting source changes"
             git -C moonlight-mic-test diff --stat c999436858471dfefa7617af3b7dc03ec1644ce4
@@ -103,9 +135,9 @@ jobs:
           } | tee moonlight-mic-report.txt >> "$GITHUB_STEP_SUMMARY"
           if [ "$FIRST" -ne 0 ] || [ "$SECOND" -ne 0 ]; then
             git -C moonlight-mic-test cherry-pick --abort || true
-            echo "Minimal protocol cherry-pick needs conflict resolution."
+            echo "Minimal protocol patch still needs conflict resolution."
           else
-            echo "Minimal protocol cherry-pick is clean on Apollo's pinned dependency."
+            echo "Minimal microphone protocol changes are applied on Apollo's pinned dependency."
             git -C moonlight-mic-test diff c999436858471dfefa7617af3b7dc03ec1644ce4 > moonlight-mic.patch
           fi
 
