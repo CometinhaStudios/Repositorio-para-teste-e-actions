@@ -122,6 +122,17 @@ jobs:
             SECOND=99
           fi
           set -e
+          if [ "$FIRST" -eq 0 ] && [ "$SECOND" -eq 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y libssl-dev ninja-build
+            git -C moonlight-mic-test submodule update --init --recursive
+            cmake -S moonlight-mic-test -B moonlight-mic-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+            cmake --build moonlight-mic-build --parallel 2
+            echo "The patched Moonlight C library compiled successfully." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Protocol patch did not apply; compilation was skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           {
             echo
             echo "Cherry-pick/manual patch results: first=$FIRST second=$SECOND"
