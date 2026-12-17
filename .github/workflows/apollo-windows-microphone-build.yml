@@ -37,6 +37,7 @@ jobs:
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-boost
             mingw-w64-ucrt-x86_64-nodejs
+            mingw-w64-ucrt-x86_64-npm
             mingw-w64-ucrt-x86_64-nsis
             mingw-w64-ucrt-x86_64-python
 
