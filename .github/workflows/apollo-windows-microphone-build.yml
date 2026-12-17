@@ -101,13 +101,14 @@ jobs:
           FIRST=$?
           set -e
 
-          if [ "$FIRST" -ne 0 ] && [ -f "$WORK/third-party/moonlight-common-c/.git/CHERRY_PICK_HEAD" ]; then
+          if [ "$FIRST" -ne 0 ] && git -C "$WORK/third-party/moonlight-common-c" ls-files -u -- src/RtspConnection.c | grep -q .; then
             echo "Resolving the single RTSP context conflict while retaining Apollo's current upstream RTSP code."
             git -C "$WORK/third-party/moonlight-common-c" checkout --ours -- src/RtspConnection.c
-            python - <<'PY'
+            python - "$WORK/third-party/moonlight-common-c/src/RtspConnection.c" <<'PY'
           from pathlib import Path
+          import sys
 
-          p = Path("third-party/moonlight-common-c/src/RtspConnection.c")
+          p = Path(sys.argv[1])
           s = p.read_text(encoding="utf-8")
           replacements = [
               ("int performRtspHandshake(PSERVER_INFORMATION serverInfo) {\n    int ret;\n",
