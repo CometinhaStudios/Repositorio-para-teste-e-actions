@@ -1,0 +1,74 @@
+name: Apollo microphone integration check
+
+on:
+  push:
+    branches:
+      - apollo-windows-microphone
+    paths:
+      - .github/workflows/apollo-microphone-integration.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare-and-merge-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout working repository
+        uses: actions/checkout@v4
+
+      - name: Fetch Apollo and microphone fork
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/ClassicOldSong/Apollo.git Apollo-upstream
+          git -C Apollo-upstream remote add microphone https://github.com/logabell/apollo-microphone.git
+          git -C Apollo-upstream fetch --no-tags origin master
+          git -C Apollo-upstream fetch --no-tags microphone master
+          echo "UPSTREAM=$(git -C Apollo-upstream rev-parse origin/master)" >> "$GITHUB_ENV"
+          echo "MICROPHONE=$(git -C Apollo-upstream rev-parse microphone/master)" >> "$GITHUB_ENV"
+          echo "MERGE_BASE=$(git -C Apollo-upstream merge-base origin/master microphone/master)" >> "$GITHUB_ENV"
+
+      - name: Test three-way integration without changing either source
+        id: merge
+        shell: bash
+        run: |
+          set +e
+          git -C Apollo-upstream merge-tree --write-tree "$UPSTREAM" "$MICROPHONE" > merge-tree-result.txt 2>&1
+          RESULT=$?
+          set -e
+          {
+            echo "## Apollo microphone integration"
+            echo
+            echo "- Current Apollo commit: `$UPSTREAM`"
+            echo "- Microphone fork commit: `$MICROPHONE`"
+            echo "- Common ancestor: `$MERGE_BASE`"
+            echo
+            echo "### Fork-only commits"
+            git -C Apollo-upstream log --oneline "$MERGE_BASE..$MICROPHONE"
+            echo
+            echo "### Changed files"
+            git -C Apollo-upstream diff --stat "$UPSTREAM...$MICROPHONE"
+            echo
+            echo "### Three-way merge result (exit code $RESULT)"
+            echo "```text"
+            cat merge-tree-result.txt
+            echo "```"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "merge_exit=$RESULT" >> "$GITHUB_OUTPUT"
+          if [ "$RESULT" -ne 0 ]; then
+            echo "The branches have conflicts; no source files were changed."
+          else
+            echo "Three-way merge is clean; no source files were changed in this analysis run."
+          fi
+
+      - name: Save merge report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apollo-microphone-merge-report
+          path: merge-tree-result.txt
+          if-no-files-found: warn
+          retention-days: 7
