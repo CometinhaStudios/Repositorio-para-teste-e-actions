@@ -144,6 +144,41 @@ jobs:
           echo "Patched Moonlight source:"
           git -C "$WORK/third-party/moonlight-common-c" diff --stat "$BASE_MOONLIGHT..HEAD"
 
+          echo "Applying a Windows build-only Boost compatibility adjustment..."
+          python - "$WORK/cmake/dependencies/Boost_Sunshine.cmake" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+          replacements = [
+              ('set(BOOST_VERSION "1.89.0")',
+               'set(BOOST_MIN_VERSION "1.89.0")\nset(BOOST_FETCH_VERSION "1.89.0")'),
+              ('find_package(Boost CONFIG ${BOOST_VERSION} EXACT COMPONENTS ${BOOST_COMPONENTS})',
+               'find_package(Boost CONFIG ${BOOST_MIN_VERSION} COMPONENTS ${BOOST_COMPONENTS})'),
+              ('Boost v${BOOST_VERSION} package not found',
+               'Boost v${BOOST_MIN_VERSION}+ package not found'),
+              ('boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-cmake.tar.xz',
+               'boost-${BOOST_FETCH_VERSION}/boost-${BOOST_FETCH_VERSION}-cmake.tar.xz'),
+          ]
+          for old, new in replacements:
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f"Expected exactly one Boost build anchor, found {count}: {old}")
+              text = text.replace(old, new, 1)
+          path.write_text(text, encoding="utf-8")
+          PY
+
+          if [ -n "$(git -C "$WORK" diff --name-only --diff-filter=U)" ]; then
+            echo "Unresolved conflicts remain in Apollo source."
+            git -C "$WORK" diff --name-only --diff-filter=U
+            exit 1
+          fi
+
+          echo "Saving the integrated source before compilation..."
+          tar -czf "$TEMP_DIR/apollo-microphone-source.tar.gz" \
+            --exclude=.git --exclude=build -C "$WORK" .
+
           echo "Preparing the Windows build dependencies..."
           test -d "$WORK/third-party/build-deps/dist/Windows-AMD64"
           mkdir -p "$WORK/build"
@@ -160,10 +195,6 @@ jobs:
 
           echo "Creating the Windows installer..."
           (cd "$WORK/build" && cpack -G NSIS -C Release --config CPackConfig.cmake)
-
-          echo "Creating a source archive with the patched Moonlight dependency..."
-          tar -czf "$TEMP_DIR/apollo-microphone-source.tar.gz" \
-            --exclude=.git --exclude=build -C "$WORK" .
 
           echo "Build completed."
           echo "Apollo base: $BASE_APOLLO"
