@@ -42,9 +42,9 @@ jobs:
           {
             echo "## Apollo microphone integration"
             echo
-            echo "- Current Apollo commit: `$UPSTREAM`"
-            echo "- Microphone fork commit: `$MICROPHONE`"
-            echo "- Common ancestor: `$MERGE_BASE`"
+            echo "- Current Apollo commit: $UPSTREAM"
+            echo "- Microphone fork commit: $MICROPHONE"
+            echo "- Common ancestor: $MERGE_BASE"
             echo
             echo "### Fork-only commits"
             git -C Apollo-upstream log --oneline "$MERGE_BASE..$MICROPHONE"
@@ -53,9 +53,7 @@ jobs:
             git -C Apollo-upstream diff --stat "$UPSTREAM...$MICROPHONE"
             echo
             echo "### Three-way merge result (exit code $RESULT)"
-            echo "```text"
             cat merge-tree-result.txt
-            echo "```"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "merge_exit=$RESULT" >> "$GITHUB_OUTPUT"
           if [ "$RESULT" -ne 0 ]; then
