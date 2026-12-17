@@ -69,6 +69,8 @@ jobs:
           set -uo pipefail
           git clone https://github.com/ClassicOldSong/moonlight-common-c.git moonlight-mic-test
           git -C moonlight-mic-test checkout c999436858471dfefa7617af3b7dc03ec1644ce4
+          git -C moonlight-mic-test config user.name "Apollo Mic Integration Bot"
+          git -C moonlight-mic-test config user.email "apollo-mic-integration@users.noreply.github.com"
           git -C moonlight-mic-test fetch origin 6a276a66cc5c57e6fc996738c8f29257e9d15626
           git -C moonlight-mic-test fetch origin 784fa1d0f501155ab01fea7cefe8a0e9c9628b77
           {
